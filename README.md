@@ -1,5 +1,5 @@
 # Host IP Swapper
-A one-shot command and serverless function that checks a host's public addresses and port, replaces unreachable addresses, and reconciles its DNS records. It supports Lightsail with Route53 or Cloudflare.
+A bounded, stateful one-shot command and function entrypoint that checks a Lightsail instance's health and public addresses, replaces unreachable addresses, and reconciles Route53 or Cloudflare DNS.
 
 ## Installing the command
 
@@ -11,7 +11,7 @@ python3 -m venv /opt/host-ip-swapper/venv
 /opt/host-ip-swapper/venv/bin/host-ip-swapper --help
 ```
 
-Set the environment variables below, then run `host-ip-swapper` using its full path above. Each invocation performs one check/recovery cycle and exits. Successful execution prints the final addresses as JSON after any diagnostic output. Exit status is `0` on success, `1` on operational/configuration failure, and `2` for invalid command-line arguments.
+Set the environment variables below, then run `host-ip-swapper` using its full path above. Each invocation performs one instance-wide check/recovery round and exits. A completed round prints JSON with `dns`, `addresses`, `status`, `attempts`, `consecutive_failures`, and `paused`, including failed rounds. Exit status is `0` on success, `1` on failed/blocked/paused recovery or configuration failure, and `2` for invalid CLI arguments.
 
 ### Cron
 
@@ -36,7 +36,7 @@ HOST_INSTANCE_NAME=YOUR_INSTANCE_NAME
 
 A wrapper script that `exec`s the command works too, but it must not rely on an inherited environment either. Missing configuration fails fast with a message such as `OPEN_PORT must be an integer between 1 and 65535` and exit status `1`.
 
-The executing user must be able to create the lock file, read and execute the virtual environment, and read the AWS profile it selects; a virtual environment installed under `umask 077` is root-only. `flock` must be installed. Use the same lock for manual invocations and any other local schedules. This prevents local overlap only: do not schedule the same instance on another machine or cloud function concurrently. A systemd oneshot service with a five-minute timer is another option; starting the same service while it is active does not launch another copy, and its `EnvironmentFile` entries are loaded without shell involvement.
+The executing user must be able to read and execute the virtual environment, read its AWS profile, and create private state under `HOST_IP_SWAPPER_STATE_DIR`; a virtual environment installed under `umask 077` is root-only. The program locks persisted state by AWS region and instance name. Every invocation for that instance must use the **same durable POSIX state directory**, including manual commands and function invocations. The optional external `flock` above also needs a writable lock path. A systemd oneshot service with a five-minute timer is another option; its `EnvironmentFile` entries are loaded without shell involvement. Do not concurrently schedule another host/function unless it shares the same durable filesystem and locking semantics.
 
 ## Generating the output ZIP file
 Use Python 3.10 or newer. Build with the same Python version, Linux platform and architecture as the function runtime because dependencies can include native extensions.
@@ -63,25 +63,42 @@ The command and cloud function use the same environment variables. The cloud ent
 | AWS_REGION                | AWS region the host lives in.                                         |
 | CLOUDFLARE_EMAIL          | (Only if using `CLOUDFLARE` as DNS provider) CloudFlare account email |
 | CLOUDFLARE_API_KEY        | (Only if using `CLOUDFLARE` as DNS provider) CloudFlare API key       |
-| HOST_INSTANCE_NAME        | Instance name for the host provider; required by Lightsail for recovery |
+| HOST_INSTANCE_NAME        | Required Lightsail instance name; also identifies the durable budget |
 | HEALTH_CHECK_MAX_RETRY    | TCP attempts per IP; default `3`                                      |
+| HOST_IP_SWAPPER_STATE_DIR | Durable writable POSIX directory; default `/var/lib/host-ip-swapper` |
 | SERVERCHAN_ENABLED       | Set to `true` to enable ServerChan Turbo notifications; default off   |
 | SERVERCHAN_SENDKEY       | ServerChan Turbo SendKey; required for notifications                  |
 
 ## Address modes and forced replacement
 
-- `v4-only` checks and updates the A record. `v6-only` checks and updates the AAAA record. `dualstack` checks both, in IPv6 then IPv4 order.
+- `v4-only` checks the A address, `v6-only` checks the AAAA address, and `dualstack` probes both before attempting recovery. A failed IPv6 check does not skip IPv4 observation. Both families share the same round budget and circuit.
 - Every selected family needs exactly one simple single-address record. Set `HOST_INSTANCE_NAME` so recovery works even if a DNS update fails.
-- By default, an address is replaced only when its port is unreachable. To replace a healthy address, set `force_swap` in the function event to `v4`, `v6`, or `both`. The force mode must be compatible with `IP_MODE`.
+- By default, an address is replaced only when its port is unreachable and AWS health permits recovery. `force_swap` in the function event can request `v4`, `v6`, or `both`; the force mode must be compatible with `IP_MODE`. Forced replacement cannot bypass the cloud health gate, the two-change budget, or an open circuit.
 - CLI usage: `host-ip-swapper --force-swap {off,v4,v6,both}`. The default is `off`.
 - Events accept a JSON object, JSON string, or JSON bytes. For example: `{"force_swap": "both"}`.
 - Lightsail address changes and static-IP attachment retry the specific “Another request is in progress” error once per second for up to 120 seconds. Attachment retries reuse the same allocation; other errors fail immediately. This wait is separate from the IP replacement attempt limit.
-- Configure concurrency to **one per host**, including manual invocations. This function does not implement a distributed lock.
-- Credentials need DNS record read/write permissions plus Lightsail read and address-management permissions. Standard boto3 credential sources are supported.
+- Credentials need DNS record read/write permissions plus existing Lightsail read/address-management permissions. Add **`lightsail:GetInstanceMetricData`** for the health gate. Existing `lightsail:GetInstance` supplies the instance's running state; `GetInstanceState` is not required. Standard boto3 credential sources are supported.
+
+## Health gate and durable circuit
+
+- Before each new IP change, `GetInstance` must report `running` and the latest `StatusCheckFailed` metric must be `0`. The metric uses 60-second periods, `Count`, and `Maximum`; data older than 180 seconds, over 30 seconds in the future, missing/invalid data, and read errors all block changes. Metrics can lag an actual outage, so they do not replace the bounded recovery budget.
+- Each instance-wide round may attempt **at most two new IPs total**, including both address families: the initial replacement plus one retry. Checking existing IPs does not consume an attempt. Repeated requests for the same busy AWS operation do not allocate another IP or reset the budget. An ambiguous mutation error ends further replacements for that round.
+- **Three consecutive unsuccessful rounds open the circuit.** With a five-minute timer these are three scheduled rounds, not an exact fifteen-minute timeout. Successful whole-instance recovery clears the count; changing DNS name or address mode does not create a fresh instance budget.
+- Paused rounds continue observing both addresses but never change IPs, DNS, or release addresses. Once all selected addresses are reachable and AWS health passes, the circuit clears and a recovery notification is attempted. That invocation remains read-only, even with `--force-swap`; any ordinary DNS repair occurs on the next healthy round.
+- The private state directory contains instance-keyed JSON and lock files. State is atomically replaced and fsynced; a round is reserved before observation and each attempt before mutation. Interrupted rounds count as failures, including a killed third round. Corrupt state fails closed, never silently resets. Normal cleanup still reconciles an already-started IP change and releases detached allocations even when a later check fails.
+- The function entrypoint also requires a durable shared POSIX volume. An ephemeral serverless `/tmp` directory is **not** a supported persistence fallback across cold starts.
+
+To manually clear a circuit without checking or changing IPs, run the command with the same environment and state directory:
+
+```bash
+/opt/host-ip-swapper/venv/bin/host-ip-swapper --reset-circuit
+```
+
+The equivalent function event is `{"reset_circuit": true}`. It cannot be combined with a non-off forced replacement. The next scheduled round applies the normal health checks and budget. The former `HOST_IP_SWAP_MAX_RETRY` setting is no longer used; the two-attempt and three-round safety ceilings are fixed.
 
 ## ServerChan notifications
 
-Notifications require both `SERVERCHAN_ENABLED=true` and a nonempty `SERVERCHAN_SENDKEY`. After each successful IP replacement, the title is `host-ip-swapper: IP replaced`; the short card contains only the DNS name and a UTC timestamp, labeled `Domain` and `Time`. Neither the title nor the card includes IP addresses or instance information. Healthy checks and DNS-only repairs do not send notifications. A replacement notification does not imply the new address has passed its health check yet.
+Notifications require both `SERVERCHAN_ENABLED=true` and a nonempty `SERVERCHAN_SENDKEY`. Notification titles summarize the **whole round**, including its result, attempt count and consecutive failures, never individual IP replacements. The third failed round includes the circuit-open result in that same notification. Subsequent paused checks are silent; natural recovery sends one recovery notice. Healthy checks and successful DNS-only repairs without a previous failure remain silent. The short card still contains only `Domain` and UTC `Time`; neither title nor card includes IP addresses or instance information.
 
 Delivery uses the [ServerChan Turbo API](https://sct.ftqq.com/) with a ten-second timeout and no retries. Delivery failures emit a warning without exposing the SendKey and do not interrupt IP recovery or DNS updates. Store the SendKey in your runtime's secret configuration, never in the repository.
 

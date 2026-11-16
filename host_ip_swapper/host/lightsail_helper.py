@@ -1,5 +1,7 @@
 import boto3
 from botocore.exceptions import ClientError
+from datetime import datetime, timedelta, timezone
+import math
 import random
 import string
 import time
@@ -67,6 +69,58 @@ class LightsailHelper(HostHelperInterface):
         if not ip:
             raise RuntimeError('Instance has no public IPv4 address')
         return ip
+
+    def require_healthy(self, host_info: LightsailHostInfo) -> None:
+        instance_response = self.client.get_instance(instanceName=host_info['instance_name'])
+        instance = instance_response.get('instance') if isinstance(instance_response, dict) else None
+        state = instance.get('state') if isinstance(instance, dict) else None
+        if not isinstance(state, dict) or state.get('name') != 'running':
+            raise RuntimeError('Lightsail instance is not confirmed running')
+
+        end_time = datetime.now(timezone.utc)
+        response = self.client.get_instance_metric_data(
+            instanceName=host_info['instance_name'],
+            metricName='StatusCheckFailed',
+            period=60,
+            startTime=end_time - timedelta(minutes=10),
+            endTime=end_time,
+            unit='Count',
+            statistics=['Maximum'],
+        )
+        data = response.get('metricData') if isinstance(response, dict) else None
+        if not isinstance(data, list) or not data:
+            raise RuntimeError('Lightsail health metric data is missing')
+
+        now = datetime.now(timezone.utc)
+        latest_timestamp = None
+        latest_maximum = None
+        for sample in data:
+            if not isinstance(sample, dict):
+                raise RuntimeError('Lightsail health metric sample is invalid')
+            timestamp = sample.get('timestamp')
+            maximum = sample.get('maximum')
+            if (not isinstance(timestamp, datetime) or timestamp.tzinfo is None
+                    or timestamp.utcoffset() is None):
+                raise RuntimeError('Lightsail health metric timestamp is invalid')
+            if timestamp > now + timedelta(seconds=30):
+                raise RuntimeError('Lightsail health metric timestamp is in the future')
+            if (sample.get('unit') != 'Count'
+                    or isinstance(maximum, bool)
+                    or not isinstance(maximum, (int, float))
+                    or maximum not in (0, 1)
+                    or not math.isfinite(maximum)):
+                raise RuntimeError('Lightsail health metric maximum or unit is invalid')
+            # AWS does not guarantee chronological ordering of metric samples.
+            if latest_timestamp is None or timestamp > latest_timestamp:
+                latest_timestamp = timestamp
+                latest_maximum = maximum
+            elif timestamp == latest_timestamp:
+                latest_maximum = max(latest_maximum, maximum)
+
+        if now - latest_timestamp > timedelta(seconds=180):
+            raise RuntimeError('Lightsail health metric data is stale')
+        if latest_maximum != 0:
+            raise RuntimeError('Lightsail instance status check failed')
 
     def _wait_for_operations(self, response: dict) -> None:
         deadline = time.monotonic() + 120

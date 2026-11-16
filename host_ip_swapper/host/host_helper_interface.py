@@ -7,6 +7,10 @@ class HostHelperInterface:
         """Read the instance's current public address for the configured IP version."""
         raise NotImplementedError
 
+    def require_healthy(self, host_info: dict) -> None:
+        """Require fresh cloud health; raise if unhealthy, unknown, or unavailable."""
+        raise NotImplementedError
+
     def swap_ip(self, host_info: dict) -> tuple[str, dict]:
         """Swap the IP of the host. Returns the new IP and the host info dict after the swap.
         The input and output dict should both share the format of the output of get_host_info."""
