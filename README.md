@@ -7,11 +7,14 @@ Use Python 3.10 or newer. From this repository, install into a dedicated virtual
 
 ```bash
 python3 -m venv /opt/host-ip-swapper/venv
-/opt/host-ip-swapper/venv/bin/python -m pip install .
+/opt/host-ip-swapper/venv/bin/python -m pip install --require-hashes -r requirements.txt
+/opt/host-ip-swapper/venv/bin/python -m pip install --no-deps .
 /opt/host-ip-swapper/venv/bin/host-ip-swapper --help
 ```
 
 Set the environment variables below, then run `host-ip-swapper` using its full path above. Each invocation performs one instance-wide check/recovery round and exits. A completed round prints JSON with `dns`, `addresses`, `status`, `attempts`, `consecutive_failures`, and `paused`, including failed rounds. Exit status is `0` on success, `1` on failed/blocked/paused recovery or configuration failure, and `2` for invalid CLI arguments.
+
+`setup.py` declares the direct runtime dependencies; `requirements.txt` locks their complete dependency graph with hashes for deployments and ZIP builds. To refresh it after updating the direct pins, use `uv pip compile --python-version 3.10 --no-header --no-annotate --generate-hashes setup.py -o requirements.txt`, then audit the resolved dependencies and run the regression checks. Version 1.2 upgrades boto3 to 1.44.3 and Cloudflare to 5.10.0, and removes unused dnspython and the old Cloudflare SDK's dependency graph.
 
 ### Cron
 
@@ -61,8 +64,8 @@ The command and cloud function use the same environment variables. The cloud ent
 | AWS_CREDENTIAL_PUBLIC_KEY | Optional legacy AWS IAM access key; set together with its secret      |
 | AWS_CREDENTIAL_SECRET_KEY | Optional legacy AWS IAM secret key; set together with its access key  |
 | AWS_REGION                | AWS region the host lives in.                                         |
-| CLOUDFLARE_EMAIL          | (Only if using `CLOUDFLARE` as DNS provider) CloudFlare account email |
-| CLOUDFLARE_API_KEY        | (Only if using `CLOUDFLARE` as DNS provider) CloudFlare API key       |
+| CLOUDFLARE_EMAIL          | Account email when using a global API key; leave unset for API tokens |
+| CLOUDFLARE_API_KEY        | Cloudflare global API key (with email), or DNS read/edit API token (without email) |
 | HOST_INSTANCE_NAME        | Required Lightsail instance name; also identifies the durable budget |
 | HEALTH_CHECK_MAX_RETRY    | TCP attempts per IP; default `3`                                      |
 | HOST_IP_SWAPPER_STATE_DIR | Durable writable POSIX directory; default `/var/lib/host-ip-swapper` |

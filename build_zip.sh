@@ -4,7 +4,7 @@ set -euo pipefail
 echo 'Cleaning up old outputs...'
 rm -rf ./output
 echo 'Downloading dependencies...'
-python3 -m pip install -r requirements.txt -t ./output/temp -q
+python3 -m pip install --require-hashes -r requirements.txt -t ./output/temp -q
 python3 -m pip install . --no-deps -t ./output/temp -q
 echo 'Creating ZIP...'
 cd ./output/temp || exit
