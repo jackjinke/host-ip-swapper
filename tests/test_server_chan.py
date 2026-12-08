@@ -6,7 +6,7 @@ from unittest.mock import patch
 from urllib.error import URLError
 from urllib.parse import parse_qs
 
-from host_ip_swapper.server_chan import notify
+from host_ip_swapper.server_chan import MAX_TITLE_LENGTH, notify
 
 
 class ServerChanTests(unittest.TestCase):
@@ -30,19 +30,30 @@ class ServerChanTests(unittest.TestCase):
                 notify('IP replaced', 'host.example.com')
         self.send.assert_not_called()
 
-    def test_notification_contains_only_action_domain_and_timestamp(self):
-        notify('Recovery failed 1/3; attempts 2/2', 'host.example.com')
+    def test_notification_contains_only_compact_title_domain_summary_and_timestamp(self):
+        notify('failed 1/3', 'host.example.com', 'Round failed (failures 1/3, attempts 2/2)')
         self.send.assert_called_once()
         request = self.send.call_args.args[0]
         payload = parse_qs(request.data.decode('utf-8'))
         self.assertEqual(set(payload), {'title', 'desp'})
-        self.assertEqual(payload['title'], ['host-ip-swapper: Recovery failed 1/3; attempts 2/2'])
-        domain, timestamp = payload['desp'][0].split('\n\n')
+        self.assertEqual(payload['title'], ['host-ip-swapper: failed 1/3'])
+        self.assertLessEqual(len(payload['title'][0]), MAX_TITLE_LENGTH)
+        domain, summary, timestamp = payload['desp'][0].split('\n\n')
         self.assertEqual(domain, 'Domain: host.example.com')
+        self.assertEqual(summary, 'Summary: Round failed (failures 1/3, attempts 2/2)')
         self.assertIsNotNone(datetime.fromisoformat(timestamp.removeprefix('Time: ')).tzinfo)
         self.assertNotIn('192.0.2.', str(payload))
         self.assertNotIn('private-instance', str(payload))
         self.assertNotIn('test-sendkey', str(payload))
+
+    def test_notification_without_summary_omits_summary_line_and_caps_title_length(self):
+        notify('x' * 50, 'host.example.com')
+        self.send.assert_called_once()
+        payload = parse_qs(self.send.call_args.args[0].data.decode('utf-8'))
+        self.assertEqual(len(payload['title'][0]), MAX_TITLE_LENGTH)
+        domain, timestamp = payload['desp'][0].split('\n\n')
+        self.assertEqual(domain, 'Domain: host.example.com')
+        self.assertIsNotNone(datetime.fromisoformat(timestamp.removeprefix('Time: ')).tzinfo)
 
     def test_transport_failures_are_best_effort_and_do_not_leak_sendkey(self):
         for response in [URLError('https://sctapi.ftqq.com/test-sendkey.send'), b'{"code":400,"message":"test-sendkey"}', b'not-json']:

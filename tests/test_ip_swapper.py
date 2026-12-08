@@ -17,12 +17,13 @@ class RecoveryRoundTests(unittest.TestCase):
         self.assertEqual(set(payload), {'title', 'desp'})
         lines = payload['desp'][0].split('\n\n')
         self.assertEqual(lines[0], 'Domain: host.example.com')
-        self.assertEqual(len(lines), 2)
-        self.assertTrue(lines[1].startswith('Time: '))
-        self.assertIsNotNone(datetime.fromisoformat(lines[1][6:]).tzinfo)
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[1].startswith('Summary: '))
+        self.assertTrue(lines[2].startswith('Time: '))
+        self.assertIsNotNone(datetime.fromisoformat(lines[2][6:]).tzinfo)
         for secret in ['private-instance', '127.0.0.', '::ffff:', 'fixture-sendkey']:
             self.assertNotIn(secret, str(payload))
-        self.assertLess(len(payload['title'][0]), 180)
+        self.assertLessEqual(len(payload['title'][0]), 32)
 
     def test_two_total_replacements_even_when_both_families_remain_unreachable(self):
         fixture = self.fixture()

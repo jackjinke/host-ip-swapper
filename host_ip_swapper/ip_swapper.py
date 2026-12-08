@@ -136,12 +136,28 @@ class RecoveryRound:
             result['errors'] = [str(error) for error in errors]
 
         if success and status == 'recovered':
-            notify(f'Round recovered (attempts {attempts}/{MAX_ATTEMPTS})', self.dns_name)
+            notify(
+                'recovered',
+                self.dns_name,
+                f'Round recovered (attempts {attempts}/{MAX_ATTEMPTS})',
+            )
         elif not success:
             paused_notice = self.state.claim_pause_notice()
             if active or paused_notice:
-                action = 'Circuit paused' if self.state.paused else 'Round blocked' if cloud_blocked else 'Round failed'
-                notify(f'{action} (failures {self.state.failures}/{MAX_FAILED_ROUNDS}, '
-                       f'attempts {attempts}/{MAX_ATTEMPTS})', self.dns_name)
+                if self.state.paused:
+                    title_action = 'circuit paused'
+                    summary_action = 'Circuit paused'
+                elif cloud_blocked:
+                    title_action = f'blocked {self.state.failures}/{MAX_FAILED_ROUNDS}'
+                    summary_action = 'Round blocked'
+                else:
+                    title_action = f'failed {self.state.failures}/{MAX_FAILED_ROUNDS}'
+                    summary_action = 'Round failed'
+                notify(
+                    title_action,
+                    self.dns_name,
+                    f'{summary_action} (failures {self.state.failures}/{MAX_FAILED_ROUNDS}, '
+                    f'attempts {attempts}/{MAX_ATTEMPTS})',
+                )
             raise RecoveryFailed(result)
         return result
