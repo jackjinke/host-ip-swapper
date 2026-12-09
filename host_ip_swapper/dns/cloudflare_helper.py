@@ -6,13 +6,14 @@ from host_ip_swapper.dns.dns_helper_interface import DnsHelperInterface
 
 
 class CloudFlareHelper(DnsHelperInterface):
-    def __init__(self, zone_id: str, email: str, api_key: str, ip_version=4) -> None:
+    def __init__(self, zone_id: str, email: str, api_key: str, ip_version=4,
+                 timeout: float = 15.0, max_retries: int = 2) -> None:
         if ip_version not in (4, 6):
             raise ValueError('ip_version must be 4 or 6')
         # 2.x interpreted email + token as a global key, and token alone as Bearer.
         auth = ({'api_email': email, 'api_key': api_key} if email is not None
                 else {'api_token': api_key})
-        self.client = Cloudflare(**auth, timeout=30.0, max_retries=0)
+        self.client = Cloudflare(**auth, timeout=timeout, max_retries=max_retries)
         if email is None:
             # The SDK otherwise reloads our token-valued CLOUDFLARE_API_KEY as a key.
             self.client.api_email = None

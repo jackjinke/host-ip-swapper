@@ -27,7 +27,7 @@ class RecoveryHarness:
     def __init__(self, *, mode='dualstack', health='good', reachable=False,
                  replacement_reachable=False, dns_error=False, bad_after=0,
                  block_operation=None, busy_attach=False, release_error=False,
-                 test_id=None):
+                 system_dns=None, test_id=None):
         self.directory = Path(tempfile.mkdtemp(prefix='host-ip-swapper-e2e-'))
         self.state_directory = self.directory / 'durable-state'
         self.state_directory.mkdir()
@@ -44,6 +44,7 @@ class RecoveryHarness:
         self.dns_error, self.bad_after = dns_error, bad_after
         self.block_operation = block_operation
         self.busy_attach, self.release_error = busy_attach, release_error
+        self.system_dns = {} if system_dns is None else dict(system_dns)
         self.blocked = threading.Event()
         self.unblock = threading.Event()
         self.requests = []
@@ -305,6 +306,7 @@ class RecoveryHarness:
         self.invocations += 1
         prefix = self.directory / f'round-{self.invocations}'
         env = dict(self.environment)
+        env['TEST_SYSTEM_DNS'] = json.dumps(self.system_dns)
         if environment:
             for key, value in environment.items():
                 if value is None:

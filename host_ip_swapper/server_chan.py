@@ -11,18 +11,39 @@ logger = logging.getLogger(__name__)
 MAX_TITLE_LENGTH = 32
 
 
-def notify(action: str, dns: str, summary: str | None = None) -> None:
-    """Send a compact action title (<=32 chars) and short domain/summary/time card."""
+def _target_label(dns: str) -> str:
+    host = dns.strip().rstrip('.')
+    return host.split('.', 1)[0] if host else ''
+
+
+def format_title(action: str, dns: str) -> str:
+    label = _target_label(dns)
+    if label:
+        prefix = f'[{label}] IP swap: '
+        if len(prefix) + len(action) > MAX_TITLE_LENGTH:
+            budget = MAX_TITLE_LENGTH - len(f'[] IP swap: {action}')
+            if budget >= 1:
+                prefix = f'[{label[:budget]}] IP swap: '
+    else:
+        prefix = 'IP swap: '
+    return f'{prefix}{action}'[:MAX_TITLE_LENGTH]
+
+
+def notify(action: str, dns: str, summary: str | None = None,
+           detail: str | None = None) -> None:
+    """Send a compact action title (<=32 chars) and short domain/summary/detail/time card."""
     if os.getenv('SERVERCHAN_ENABLED', '').strip().lower() != 'true':
         return
     key = os.getenv('SERVERCHAN_SENDKEY', '').strip()
     if not key:
         return
-    title = f'host-ip-swapper: {action}'[:MAX_TITLE_LENGTH]
+    title = format_title(action, dns)
     timestamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
     lines = [f'Domain: {dns}']
     if summary:
         lines.append(f'Summary: {summary}')
+    if detail:
+        lines.append(f'Detail: {detail}')
     lines.append(f'Time: {timestamp}')
     payload = urlencode({
         'title': title,

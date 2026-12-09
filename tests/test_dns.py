@@ -96,6 +96,7 @@ class CloudflareTests(unittest.TestCase):
                        'meta': {'future_server_metadata': 'keep this too'}}
         self.pages = None
         self.status = {'GET': 200, 'PATCH': 200}
+        self.status_sequence = {}
         self.page_status = {}
         self.requests = []
         self.responses = []
@@ -132,7 +133,11 @@ class CloudflareTests(unittest.TestCase):
                     'body': json.loads(body) if body else None,
                 }
                 fixture.requests.append(request)
-                status = fixture.status.get(self.command, 405)
+                sequence = fixture.status_sequence.get(self.command)
+                if sequence:
+                    status = sequence.pop(0)
+                else:
+                    status = fixture.status.get(self.command, 405)
                 expected_path = '/client/v4/zones/zone/dns_records'
                 if url.path != expected_path + (
                         '' if self.command == 'GET' else '/record'):
@@ -140,6 +145,9 @@ class CloudflareTests(unittest.TestCase):
                 if self.command == 'GET':
                     page = int(request['query'].get('page', ['1'])[0])
                     status = fixture.page_status.get(page, status)
+                if status == 'drop':
+                    self.close_connection = True
+                    return
                 response = {'success': status == 200, 'errors': [], 'messages': []}
                 if status != 200:
                     response['errors'] = [{'code': 10000, 'message': 'permission denied'}]
@@ -318,21 +326,49 @@ class CloudflareTests(unittest.TestCase):
             self.helper(ip_version=5)
         self.assertEqual(self.requests, [])
 
-    def test_read_errors_propagate_without_mutation_or_retries(self):
+    def test_non_retryable_read_errors_propagate_without_mutation_or_retries(self):
         helper = self.helper()
         original = copy.deepcopy(self.record)
-        for status, error in ((403, cloudflare.PermissionDeniedError),
-                              (503, cloudflare.InternalServerError)):
-            self.status['GET'] = status
-            for operation in (lambda: helper.get_current_ip('host.example'),
-                              lambda: helper.update_dns_with_ip('host.example', '192.0.2.2')):
-                with self.subTest(status=status, operation=operation):
-                    start = len(self.requests)
-                    with self.assertRaises(error):
-                        operation()
-                    self.assertEqual(len(self.requests[start:]), 1)
-                    self.assert_no_mutations(self.requests[start:])
-                    self.assertEqual(self.record, original)
+        self.status['GET'] = 403
+        for operation in (lambda: helper.get_current_ip('host.example'),
+                          lambda: helper.update_dns_with_ip('host.example', '192.0.2.2')):
+            with self.subTest(operation=operation):
+                start = len(self.requests)
+                with self.assertRaises(cloudflare.PermissionDeniedError):
+                    operation()
+                self.assertEqual(len(self.requests[start:]), 1)
+                self.assert_no_mutations(self.requests[start:])
+                self.assertEqual(self.record, original)
+
+    def test_transient_read_and_write_errors_retry_and_recover(self):
+        helper = self.helper()
+        self.status_sequence['GET'] = ['drop', 503, 200]
+        self.assertEqual(helper.get_current_ip('host.example'), '192.0.2.1')
+        self.assertGreaterEqual(len(self.requests), 3)
+        start = len(self.requests)
+        self.status_sequence['PATCH'] = ['drop', 503, 200]
+        helper.update_dns_with_ip('host.example', '192.0.2.2')
+        patches = [r for r in self.requests[start:] if r['method'] == 'PATCH']
+        self.assertEqual(len(patches), 3)
+        self.assertEqual(self.record['content'], '192.0.2.2')
+
+    def test_persistent_server_errors_exhaust_retries_without_clobbering_metadata(self):
+        helper = self.helper()
+        original = copy.deepcopy(self.record)
+        self.status['GET'] = 503
+        start = len(self.requests)
+        with self.assertRaises(cloudflare.InternalServerError):
+            helper.get_current_ip('host.example')
+        self.assertEqual(len(self.requests[start:]), 3)
+        self.assert_no_mutations(self.requests[start:])
+        self.status['GET'] = 200
+        self.status['PATCH'] = 503
+        start = len(self.requests)
+        with self.assertRaises(cloudflare.InternalServerError):
+            helper.update_dns_with_ip('host.example', '192.0.2.2')
+        self.assertEqual([r['method'] for r in self.requests[start:]],
+                         ['GET', 'GET', 'PATCH', 'PATCH', 'PATCH'])
+        self.assertEqual(self.record, original)
 
     def test_two_records_on_first_page_stop_pagination(self):
         helper = self.helper()
@@ -353,21 +389,17 @@ class CloudflareTests(unittest.TestCase):
         self.assert_no_mutations(self.requests)
         self.assertEqual(self.record, original)
 
-    def test_write_errors_propagate_without_retries_or_metadata_changes(self):
+    def test_non_retryable_write_errors_propagate_without_retries_or_metadata_changes(self):
         helper = self.helper()
         original = copy.deepcopy(self.record)
-        for status, error in ((403, cloudflare.PermissionDeniedError),
-                              (503, cloudflare.InternalServerError)):
-            with self.subTest(status=status):
-                self.status['PATCH'] = status
-                start = len(self.requests)
-                with self.assertRaises(error):
-                    helper.update_dns_with_ip('host.example', '192.0.2.2')
-                self.assertEqual([r['method'] for r in self.requests[start:]],
-                                 ['GET', 'GET', 'PATCH'])
-                self.assertEqual(self.requests[-1]['body'], {'content': '192.0.2.2'})
-                self.assertEqual(self.record, original)
-
+        self.status['PATCH'] = 403
+        start = len(self.requests)
+        with self.assertRaises(cloudflare.PermissionDeniedError):
+            helper.update_dns_with_ip('host.example', '192.0.2.2')
+        self.assertEqual([r['method'] for r in self.requests[start:]],
+                         ['GET', 'GET', 'PATCH'])
+        self.assertEqual(self.requests[-1]['body'], {'content': '192.0.2.2'})
+        self.assertEqual(self.record, original)
 
 if __name__ == '__main__':
     unittest.main()

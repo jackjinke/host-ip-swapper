@@ -74,7 +74,7 @@ The command and cloud function use the same environment variables. The cloud ent
 
 ## Address modes and forced replacement
 
-- `v4-only` checks the A address, `v6-only` checks the AAAA address, and `dualstack` probes both before attempting recovery. A failed IPv6 check does not skip IPv4 observation. Both families share the same round budget and circuit.
+- `v4-only` checks the A address, `v6-only` checks the AAAA address, and `dualstack` probes both before attempting recovery. On routine checks, each family first resolves via the machine's OS DNS and probes that address; when reachable and matching the Lightsail instance address, the DNS provider API is skipped. If OS DNS fails, is unreachable, or disagrees with the instance, the DNS provider API is queried (Cloudflare retries transient network/5xx errors up to 2 times) to confirm consistency and probe the authoritative address before deciding whether to swap or repair DNS. A failed IPv6 check does not skip IPv4 observation. Both families share the same round budget and circuit.
 - Every selected family needs exactly one simple single-address record. Set `HOST_INSTANCE_NAME` so recovery works even if a DNS update fails.
 - By default, an address is replaced only when its port is unreachable and AWS health permits recovery. `force_swap` in the function event can request `v4`, `v6`, or `both`; the force mode must be compatible with `IP_MODE`. Forced replacement cannot bypass the cloud health gate, the two-change budget, or an open circuit.
 - CLI usage: `host-ip-swapper --force-swap {off,v4,v6,both}`. The default is `off`.
@@ -101,8 +101,7 @@ The equivalent function event is `{"reset_circuit": true}`. It cannot be combine
 
 ## ServerChan notifications
 
-Notifications require both `SERVERCHAN_ENABLED=true` and a nonempty `SERVERCHAN_SENDKEY`. Notification titles stay within ServerChan Turbo's 32-character limit (`host-ip-swapper: recovered`, `failed N/3`, `blocked N/3`, or `circuit paused`) and summarize the **whole round** rather than individual IP replacements. The short card contains `Domain`, `Summary` (result, consecutive failures, and attempt count), and UTC `Time`; neither title nor card includes IP addresses or instance information. The third failed round reports `circuit paused` in that same notification. Subsequent paused checks are silent; natural recovery sends one recovery notice. Healthy checks and successful DNS-only repairs without a previous failure remain silent.
-
+Notifications require both `SERVERCHAN_ENABLED=true` and a nonempty `SERVERCHAN_SENDKEY`. Notification titles stay within ServerChan Turbo's 32-character limit (`[<label>] IP swap: swapped N/2`, `recovered`, `failed N/3`, `blocked N/3`, or `circuit paused`, where `<label>` is the leading DNS label) and summarize the **whole round** rather than individual IP replacements. The card contains `Domain`, `Summary` (result, consecutive failures, and attempt count), sanitized `Detail` (what failed, was blocked, or recovered), and UTC `Time`; neither title nor card includes IP addresses or instance names. The third failed round reports `circuit paused` in that same notification. Subsequent paused checks are silent; natural recovery sends one recovery notice. Healthy checks and successful DNS-only repairs without a previous failure remain silent.
 Delivery uses the [ServerChan Turbo API](https://sct.ftqq.com/) with a ten-second timeout and no retries. Delivery failures emit a warning without exposing the SendKey and do not interrupt IP recovery or DNS updates. Store the SendKey in your runtime's secret configuration, never in the repository.
 
 ## Regression checks
